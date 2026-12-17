@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Próba aparatu</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; font-family: system-ui, sans-serif; background: #f3f4f6; color: #111; }
+  h1 { font-size: 22px; margin: 4px 0 12px; }
+  [hidden] { display: none !important; }
+  button { display: block; width: 100%; padding: 18px; margin: 10px 0; font-size: 20px; font-weight: 600;
+           border: 0; border-radius: 14px; background: #1d4ed8; color: #fff; }
+  button.zielony { background: #15803d; }
+  button.szary { background: #d1d5db; color: #111; }
+  button:disabled { opacity: .5; }
+  video { display: block; width: 100%; max-height: 62vh; object-fit: contain; background: #000; border-radius: 10px; }
+  #komunikat { padding: 12px; border-radius: 10px; background: #fef3c7; }
+  #miniatury { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  #miniatury img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; }
+  #podglad { position: fixed; inset: 0; background: #000; overflow: auto; z-index: 5; }
+  #podglad img { display: block; width: 100%; }
+  #podglad img.duze { width: auto; max-width: none; }
+  #podglad button { position: fixed; left: 12px; right: 12px; bottom: 12px; width: auto; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #fff; border-radius: 10px; padding: 10px; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>Próba aparatu</h1>
+<p id="komunikat">Ten podgląd nie uruchamia programu. Otwórz plik w przeglądarce (Chrome).</p>
+
+<button id="wlacz" hidden>Włącz aparat</button>
+<div id="kamera" hidden>
+  <video id="obraz" autoplay playsinline muted></video>
+  <button class="zielony" id="migawka">📷 Zrób zdjęcie</button>
+  <button class="szary" id="tryb" hidden></button>
+  <div id="miniatury"></div>
+</div>
+
+<div id="podglad" hidden>
+  <img id="duze" alt="zdjęcie">
+  <button class="szary" id="zamknij">Zamknij</button>
+</div>
+
+<h2>Diagnostyka (zrób zrzut ekranu)</h2>
+<pre id="diag"></pre>
+
+<script>
+var $ = function (id) { return document.getElementById(id); };
+var strumien = null, ujecia = null, pelne = false, numer = 0;
+
+function zapisz(t) { $('diag').textContent += t + '\n'; }
+function komunikat(t) { $('komunikat').textContent = t; $('komunikat').hidden = !t; }
+
+komunikat('');
+$('wlacz').hidden = false;
+zapisz('Próba aparatu 1 (17.12.2026)');
+zapisz('Adres zaczyna się od: ' + location.protocol);
+zapisz('Bezpieczny kontekst: ' + (window.isSecureContext ? 'tak' : 'nie'));
+zapisz('Dostęp do aparatu w przeglądarce: ' + (navigator.mediaDevices && navigator.mediaDevices.getUserMedia ? 'jest' : 'brak'));
+zapisz(navigator.userAgent);
+
+function opisTrybu() {
+  $('tryb').textContent = pelne ? 'Tryb: pełne zdjęcie (dotknij, aby zmienić)'
+                                : 'Tryb: szybka klatka (dotknij, aby zmienić)';
+}
+
+$('wlacz').onclick = function () {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    komunikat('Tak otwarty plik nie ma dostępu do aparatu. Zrób zrzut ekranu.');
+    return;
+  }
+  $('wlacz').disabled = true;
+  komunikat('Włączam aparat… Jeśli telefon zapyta o zgodę, wybierz "Zezwól".');
+  navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 3072 } }
+  }).then(function (s) {
+    strumien = s;
+    var tor = s.getVideoTracks()[0];
+    $('obraz').srcObject = s;
+    $('obraz').onloadedmetadata = function () {
+      zapisz('Aparat działa. Obraz na żywo: ' + $('obraz').videoWidth + ' x ' + $('obraz').videoHeight);
+    };
+    if (window.ImageCapture) {
+      ujecia = new ImageCapture(tor);
+      pelne = true; $('tryb').hidden = false; opisTrybu();
+    } else zapisz('Pełne zdjęcia: niedostępne, tylko klatki z obrazu');
+    $('wlacz').hidden = true; $('kamera').hidden = false; komunikat('');
+  }).catch(function (e) {
+    $('wlacz').disabled = false;
+    zapisz('BŁĄD aparatu: ' + e.name + ': ' + e.message);
+    komunikat('Aparat się nie włączył. Zrób zrzut ekranu z diagnostyką.');
+  });
+};
+
+$('tryb').onclick = function () { pelne = !pelne; opisTrybu(); };
+
+function klatka() {
+  return new Promise(function (ok, zle) {
+    var v = $('obraz'), c = document.createElement('canvas');
+    c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    c.toBlob(function (b) { b ? ok(b) : zle(new Error('Pusta klatka')); }, 'image/jpeg', 0.92);
+  });
+}
+
+function zLimitem(obietnica, ms) {
+  return new Promise(function (ok, zle) {
+    var t = setTimeout(function () { zle(new Error('ponad ' + ms / 1000 + ' s')); }, ms);
+    obietnica.then(function (w) { clearTimeout(t); ok(w); }, function (e) { clearTimeout(t); zle(e); });
+  });
+}
+
+function dodaj(plik, sposob, od) {
+  var nr = ++numer, url = URL.createObjectURL(plik), img = new Image();
+  img.onload = function () {
+    zapisz('Zdjęcie ' + nr + ': ' + sposob + ', ' + img.naturalWidth + ' x ' + img.naturalHeight + ', ' +
+           Math.round(plik.size / 1024) + ' KB, ' + ((Date.now() - od) / 1000).toFixed(1) + ' s');
+  };
+  img.onclick = function () {
+    $('duze').src = url; $('duze').className = ''; $('podglad').hidden = false; $('podglad').scrollTo(0, 0);
+  };
+  img.src = url;
+  $('miniatury').insertBefore(img, $('miniatury').firstChild);
+}
+
+$('migawka').onclick = function () {
+  var od = Date.now(), b = $('migawka');
+  if (!$('obraz').videoWidth) return;
+  b.disabled = true;
+  var praca = pelne
+    ? zLimitem(ujecia.takePhoto(), 8000).then(function (p) { dodaj(p, 'pełne', od); }, function (e) {
+        zapisz('Pełne zdjęcie nieudane (' + e.message + '), biorę klatkę');
+        return klatka().then(function (p) { dodaj(p, 'klatka', od); });
+      })
+    : klatka().then(function (p) { dodaj(p, 'klatka', od); });
+  praca.catch(function (e) { zapisz('BŁĄD zdjęcia: ' + e.message); })
+       .then(function () { b.disabled = false; });
+};
+
+$('duze').onclick = function () { $('duze').classList.toggle('duze'); };
+$('zamknij').onclick = function () { $('podglad').hidden = true; };
+</script>
+</body>
+</html>
