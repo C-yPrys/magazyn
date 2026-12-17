@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Wysyłki">
+<title>Zdjęcia wysyłek</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 12px; font-family: system-ui, sans-serif; background: #f3f4f6; color: #111; }
+  h1 { font-size: 22px; margin: 4px 0 16px; }
+  [hidden] { display: none !important; }
+  .btn { display: block; width: 100%; padding: 18px; margin: 10px 0; font-size: 20px; font-weight: 600;
+         border: 0; border-radius: 14px; background: #1d4ed8; color: #fff; }
+  .btn.zielony { background: #15803d; }
+  .btn.szary { background: #d1d5db; color: #111; }
+  .btn:disabled { opacity: .5; }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  input, textarea { width: 100%; padding: 14px; font: inherit; font-size: 18px; border: 2px solid #9ca3af; border-radius: 10px; }
+  .linia { display: block; width: 100%; text-align: left; background: #fff; color: #111; border: 1px solid #9ca3af;
+           border-radius: 10px; padding: 12px; margin: 6px 0; font-size: 16px; overflow-wrap: anywhere; }
+  #nazwa { font-size: 20px; font-weight: 700; overflow-wrap: anywhere; margin-bottom: 8px; }
+  video { display: block; width: 100%; height: 52vh; object-fit: contain; background: #000; border-radius: 10px; }
+  video.blysk { opacity: .2; }
+  #miniatury { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  #miniatury img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; }
+  #status { padding: 10px; border-radius: 10px; background: #fff; text-align: center; margin-bottom: 8px; }
+  #status.blad { background: #fee2e2; }
+  #status.czeka { background: #fef3c7; }
+  #info { color: #374151; min-height: 1.2em; margin: 8px 0; }
+  #diag { margin-top: 20px; background: #fff; border-radius: 10px; padding: 10px; font-size: 13px; }
+  #diag summary { font-weight: 700; font-size: 16px; }
+  #diag pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
+  #diag img { max-width: 100%; max-height: 90px; display: block; border: 1px solid #9ca3af; }
+  #wersja { color: #6b7280; font-size: 13px; text-align: center; margin-top: 32px; }
+</style>
+</head>
+<body>
+<div id="status">Wszystko zapisane</div>
+<button class="btn szary" id="ponow" hidden>Ponów wysyłanie</button>
+
+<section id="ustawienia" hidden>
+  <h1>Ustawienia (raz na telefonie)</h1>
+  <label for="adres">Adres z Apps Script (kończy się na /exec)</label>
+  <input id="adres" type="url" autocomplete="off" autocapitalize="off">
+  <label for="haslo">Hasło</label>
+  <input id="haslo" type="password" autocomplete="off" autocapitalize="off">
+  <button class="btn zielony" id="zapisz-ust">Sprawdź i zapisz</button>
+</section>
+
+<section id="start" hidden>
+  <h1>Zdjęcia wysyłek</h1>
+  <button class="btn" id="dodaj">➕ Dodaj katalog</button>
+  <button class="btn szary" id="recznie">Wpisz dane ręcznie</button>
+  <button class="btn szary" id="zmien-ust">Ustawienia</button>
+  <p id="wersja"></p>
+</section>
+
+<section id="kamera" hidden>
+  <div id="nazwa"></div>
+  <video id="obraz" autoplay playsinline muted></video>
+  <p id="info"></p>
+  <button class="btn" id="wlacz" hidden>Włącz aparat</button>
+  <button class="btn" id="migawka"></button>
+  <div id="miniatury"></div>
+  <button class="btn zielony" id="nastepna">➕ Następna wysyłka</button>
+  <button class="btn szary" id="koniec"></button>
+</section>
+
+<section id="dane" hidden>
+  <h1>Sprawdź dane</h1>
+  <label for="nazwa-katalogu">Nazwa katalogu (pierwsza linia naklejki)</label>
+  <textarea id="nazwa-katalogu" rows="2" autocomplete="off"></textarea>
+  <button class="btn zielony" id="utworz">Utwórz katalog</button>
+  <button class="btn szary" id="powtorz">Zrób naklejkę jeszcze raz</button>
+  <button class="btn szary" id="anuluj">Anuluj</button>
+  <div id="linie"></div>
+  <details id="diag" hidden>
+    <summary>Diagnostyka (zrób zrzut ekranu)</summary>
+    <pre id="diag-opis"></pre>
+    <div id="diag-proby"></div>
+  </details>
+</section>
+
+<script>
+var WERSJA = 'strona 1.0 (17.12.2026)';   // zmieniaj przy każdej aktualizacji
+var $ = function (id) { return document.getElementById(id); };
+$('wersja').textContent = 'Wersja ' + WERSJA;
+var katalog = null, kolejka = [], wysyla = false, blad = '', licznik = 0;
+var strumien = null, odczyt = 0;   // numer bieżącego odczytu (Anuluj go unieważnia)
+var ust = {};
+try { ust = JSON.parse(localStorage.getItem('ustawienia')) || {}; } catch (e) {}
+
+function ekran(id) {
+  document.querySelectorAll('section').forEach(function (e) { e.hidden = e.id !== id; });
+  window.scrollTo(0, 0);
+  if (id === 'kamera' && strumien) $('obraz').play().catch(function () {});
+}
+
+// ---- Połączenie z Apps Script ----
+function serwer(dane, u) {
+  u = u || ust;
+  var stop = new AbortController(), t = setTimeout(function () { stop.abort(); }, 60000);
+  dane.haslo = u.haslo;
+  return fetch(u.adres, { method: 'POST', body: JSON.stringify(dane), signal: stop.signal })
+    .then(function (r) { return r.json(); })
+    .catch(function () { throw new Error('Brak połączenia z Dyskiem. Sprawdź internet, adres i dostęp "Każdy".'); })
+    .then(function (o) {
+      if (!o.ok) { var e = new Error(o.blad); e.zleHaslo = o.zleHaslo; throw e; }
+      return o.wynik;
+    })
+    .finally(function () { clearTimeout(t); });
+}
+
+// ---- Aparat ----
+function dziala() { return strumien && strumien.getVideoTracks()[0].readyState === 'live'; }
+
+function wlaczAparat() {
+  if (dziala()) { $('obraz').play().catch(function () {}); $('wlacz').hidden = true; return; }
+  $('wlacz').hidden = true;
+  $('info').textContent = 'Włączam aparat…';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('info').textContent = 'Ta przeglądarka nie udostępnia aparatu.';
+    return;
+  }
+  navigator.mediaDevices.getUserMedia({
+    audio: false,
+    video: { facingMode: { ideal: 'environment' }, width: { ideal: 4096 }, height: { ideal: 3072 } }
+  }).then(function (s) {
+    if (dziala()) return s.getTracks().forEach(function (t) { t.stop(); });
+    strumien = s; $('obraz').srcObject = s; $('info').textContent = '';
+    s.getVideoTracks()[0].onended = function () { $('wlacz').hidden = false; };
+  }).catch(function (e) {
+    $('wlacz').hidden = false;
+    $('info').textContent = 'Aparat się nie włączył (' + e.name + '). Zezwól na aparat i spróbuj ponownie.';
+  });
+}
+
+// Bieżąca klatka z aparatu, opcjonalnie zmniejszona.
+function klatka(maks) {
+  var v = $('obraz');
+  if (!dziala() || !v.videoWidth) return null;
+  var s = maks ? Math.min(1, maks / Math.max(v.videoWidth, v.videoHeight)) : 1;
+  var c = document.createElement('canvas');
+  c.width = Math.round(v.videoWidth * s); c.height = Math.round(v.videoHeight * s);
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  return c;
+}
+
+// Ekran z aparatem: bez katalogu fotografujemy naklejkę, z katalogiem - towar.
+function aparat() {
+  $('nazwa').textContent = katalog ? '📁 ' + katalog.nazwa : 'Zrób zdjęcie naklejki';
+  $('migawka').textContent = katalog ? '📷 Zrób zdjęcie' : '📷 Czytaj naklejkę';
+  $('migawka').disabled = false;
+  $('miniatury').hidden = $('nastepna').hidden = !katalog;
+  $('koniec').textContent = katalog ? 'Koniec' : 'Anuluj';
+  $('info').textContent = '';
+  ekran('kamera');
+  wlaczAparat();
+}
+
+// Wyszukuje pierwszą linię naklejki ("k: ... z: 123456").
+// "pewne" to linie z "k:" i 6-cyfrowym numerem, "slabe" to przypuszczenia.
+function rozpoznaj(tekst) {
+  var linie = tekst.split(/\n/).map(function (l) { return l.trim(); }).filter(Boolean);
+  var pewne = [], slabe = [];
+  function dodaj(lista, t) { if (t && lista.indexOf(t) < 0) lista.push(t); }
+  linie.forEach(function (l, i) {
+    var m = l.match(/(^|[^A-Za-z0-9])(k\s*[:;].*)$/i);
+    if (m) {
+      var t = m[2], nast = linie[i + 1] || '';
+      if (!/\d{6}/.test(t) && /^\W*z\s*[:;]/i.test(nast)) t += ' ' + nast;   // linia rozbita na dwie
+      var z = t.match(/^(.*?(?:^|\D)\d{6})(?!\d)/);
+      if (z) dodaj(pewne, z[1].replace(/^k\s*[:;]\s*/i, 'k: ')                       // poprawia znaki wokół "k:" i "z:"
+        .replace(/[\s—–|_~.,-]*\bz\s*[:;]\s*(?=\d{6}$)/i, ' z: ').replace(/\s+/g, ' ')); else dodaj(slabe, t);  // za numerem bywają śmieci
+    } else if (/^\W*mm\s*[:;.]/i.test(l) && i > 0) dodaj(slabe, linie[i - 1]);  // linia nad "mm:"
+  });
+  var kandydaci = pewne.concat(slabe);
+  return { pewna: pewne.length > 0, kandydaci: kandydaci, nazwa: kandydaci[0] || '', linie: linie };
+}
+
+// ---- Odczyt naklejki na telefonie ----
+var TESS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
+var silnik = null, raport = null;
+function sek(od) { return ((Date.now() - od) / 1000).toFixed(1) + ' s'; }
+function zLimitem(obietnica, ms, komunikat) {
+  return new Promise(function (ok, zle) {
+    var t = setTimeout(function () { zle(new Error(komunikat)); }, ms);
+    obietnica.then(function (w) { clearTimeout(t); ok(w); }, function (e) { clearTimeout(t); zle(e); });
+  });
+}
+function opisBledu(e) { return (e && e.message) || String(e); }
+
+function przygotujOCR() {
+  if (silnik) return silnik;
+  silnik = new Promise(function (ok, zle) {
+    var s = document.createElement('script');
+    s.src = TESS; s.onload = ok;
+    s.onerror = function () { zle(new Error('Nie pobrano modułu odczytu')); };
+    document.head.appendChild(s);
+  }).then(function () { return Tesseract.createWorker('pol'); })
+    .then(function (w) {
+      return w.setParameters({ tessedit_pageseg_mode: '6' }).then(function () { return w; });
+    });
+  silnik.catch(function () { silnik = null; });
+  return silnik;
+}
+
+// Szuka na zdjęciu jasnych, podłużnych prostokątów (naklejek). Najlepsze na początku.
+function znajdzNaklejki(img) {
+  var s = 500 / Math.max(img.width, img.height);
+  var W = Math.round(img.width * s), H = Math.round(img.height * s);
+  var c = document.createElement('canvas'); c.width = W; c.height = H;
+  var x = c.getContext('2d'); x.drawImage(img, 0, 0, W, H);
+  var d = x.getImageData(0, 0, W, H).data, wynik = [];
+  [175, 145, 120, 95, 75].forEach(function (prog) {       // różne oświetlenie
+    var jasne = new Uint8Array(W * H), maska = new Uint8Array(W * H), i, px, py;
+    for (i = 0; i < W * H; i++) {
+      var r = d[4 * i], g = d[4 * i + 1], b = d[4 * i + 2];
+      jasne[i] = Math.min(r, g, b) > prog && Math.max(r, g, b) - Math.min(r, g, b) < 45 ? 1 : 0;
+    }
+    for (py = 1; py < H - 1; py++) for (px = 1; px < W - 1; px++) {   // odcina cienkie połączenia
+      i = py * W + px;
+      maska[i] = jasne[i] && jasne[i - 1] && jasne[i + 1] && jasne[i - W] && jasne[i + W];
+    }
+    for (var start = 0; start < W * H; start++) {
+      if (!maska[start]) continue;
+      var stos = [start], n = 0, lewy = {}, prawy = {}, x0 = W, x1 = 0, y0 = H, y1 = 0;
+      maska[start] = 0;
+      while (stos.length) {
+        i = stos.pop(); n++; px = i % W; py = (i - px) / W;
+        if (!(lewy[py] <= px)) lewy[py] = px; if (!(prawy[py] >= px)) prawy[py] = px;
+        if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+        [i - 1, i + 1, i - W, i + W].forEach(function (j) { if (maska[j]) { maska[j] = 0; stos.push(j); } });
+      }
+      var w = x1 - x0 + 3, h = y1 - y0 + 3;
+      var pole = 0;                              // powierzchnia razem z napisami w środku
+      for (var wiersz in lewy) pole += prawy[wiersz] - lewy[wiersz] + 1;
+      var proporcja = Math.max(w, h) / Math.min(w, h), wypelnienie = pole / (w * h);
+      if (n < W * H * 0.012 || proporcja < 1.8 || proporcja > 7 || wypelnienie < 0.6) continue;
+      wynik.push({ x: (x0 - 1) / s, y: (y0 - 1) / s, w: w / s, h: h / s, ocena: pole * Math.pow(wypelnienie, 4) });
+    }
+  });
+  wynik.sort(function (a, b) { return b.ocena - a.ocena; });
+  return wynik.filter(function (p, i) {           // bez powtórek z różnych progów
+    return !wynik.slice(0, i).some(function (q) {
+      return Math.abs(p.x + p.w / 2 - q.x - q.w / 2) < q.w / 2 && Math.abs(p.y + p.h / 2 - q.y - q.h / 2) < q.h / 2;
+    });
+  }).slice(0, 3);
+}
+
+// Wycina fragment, obraca i skaluje do czytelnej wielkości.
+function wytnij(img, p, kat) {
+  var bok = kat === 90 || kat === 270;
+  var s = 1400 / Math.max(p.w, p.h);
+  var w = Math.round(p.w * s), h = Math.round(p.h * s);
+  var c = document.createElement('canvas'); c.width = bok ? h : w; c.height = bok ? w : h;
+  var x = c.getContext('2d');
+  x.translate(c.width / 2, c.height / 2); x.rotate(kat * Math.PI / 180);
+  x.drawImage(img, p.x, p.y, p.w, p.h, -w / 2, -h / 2, w, h);
+  return c;
+}
+
+// Próbuje kolejne naklejki i obroty, kończy na pierwszym trafieniu.
+function czytaj(img) {
+  var start = Date.now(), nr = odczyt, r0 = raport = { proby: [], kroki: [] };
+  function krok(t) { r0.kroki.push(sek(start) + '  ' + t); if (nr === odczyt) $('info').textContent = t + '…'; }
+  krok('Zdjęcie ' + img.width + ' x ' + img.height + '. Uruchamiam moduł odczytu');
+  return zLimitem(przygotujOCR(), 45000, 'Moduł odczytu nie uruchomił się w 45 s').then(function (worker) {
+    var proby = [], najlepszy = '', naklejki = znajdzNaklejki(img);
+    krok('Moduł gotowy. Znalezione naklejki: ' + naklejki.length);
+    naklejki.forEach(function (p) {
+      (p.h > p.w ? [90, 270] : [0, 180]).forEach(function (kat) { proby.push([p, kat]); });
+    });
+    var cale = { x: 0, y: 0, w: img.width, h: img.height };
+    proby.push([cale, 0], [cale, 90]);
+    function nastepna(i) {
+      if (i >= proby.length || nr !== odczyt) return Promise.resolve(najlepszy);
+      if (Date.now() - start > 60000) { krok('Przerwano po 60 s'); return Promise.resolve(najlepszy); }
+      krok('Próba ' + (i + 1) + ' z ' + proby.length);
+      var p = proby[i][0], wycinek = wytnij(img, p, proby[i][1]), od = Date.now();
+      var wpis = { obraz: miniatura(wycinek), opis: (p === cale ? 'całe zdjęcie' : 'naklejka') + ', obrót ' + proby[i][1] };
+      r0.proby.push(wpis);
+      return zLimitem(worker.recognize(wycinek), 30000, 'Odczyt wycinka trwał ponad 30 s').then(function (r) {
+        var t = r.data.text;
+        wpis.opis += ', ' + sek(od) + ', pewność ' + Math.round(r.data.confidence) + '%';
+        wpis.tekst = t.trim().slice(0, 300);
+        var w = rozpoznaj(t);
+        if (w.pewna) return t;
+        if (!najlepszy && w.nazwa) najlepszy = t;
+        return nastepna(i + 1);
+      });
+    }
+    return nastepna(0);
+  }).then(function (t) { krok('Koniec'); return t; }, function (e) {
+    krok('BŁĄD: ' + opisBledu(e));
+    if (silnik) silnik.then(function (w) { w.terminate(); }, function () {});
+    silnik = null;                                  // następne zdjęcie zaczyna od nowa
+    throw e;
+  });
+}
+
+function miniatura(c) {
+  var s = Math.min(1, 360 / Math.max(c.width, c.height));
+  var m = document.createElement('canvas');
+  m.width = Math.round(c.width * s); m.height = Math.round(c.height * s);
+  m.getContext('2d').drawImage(c, 0, 0, m.width, m.height);
+  return m.toDataURL('image/jpeg', 0.7);
+}
+
+function pokazRaport(otworzony) {
+  var d = $('diag');
+  d.hidden = !raport; d.open = !!otworzony;
+  $('diag-proby').innerHTML = '';
+  if (!raport) return;
+  $('diag-opis').textContent = 'Wersja ' + WERSJA + '\n' + navigator.userAgent + '\n\n' + raport.kroki.join('\n');
+  raport.proby.forEach(function (p, i) {
+    var o = document.createElement('pre'), img = document.createElement('img');
+    o.textContent = '--- ' + (i + 1) + ': ' + p.opis + '\n' + (p.tekst || '(brak tekstu)');
+    img.src = p.obraz;
+    $('diag-proby').appendChild(o); $('diag-proby').appendChild(img);
+  });
+}
+
+function pokazDane(tekst) {
+  var w = rozpoznaj(tekst), pole = $('nazwa-katalogu');
+  pole.value = w.nazwa;
+  $('linie').innerHTML = '';
+  function akapit(t) { var p = document.createElement('p'); p.textContent = t; $('linie').appendChild(p); }
+  pokazRaport(!w.nazwa);
+  if (!w.nazwa && tekst) akapit('Nie znalazłem pierwszej linii. Wybierz ją z listy albo zrób zdjęcie bliżej:');
+  else if (w.linie.length) akapit('Jeśli coś się nie zgadza, popraw pole albo dotknij właściwej linii:');
+  w.kandydaci.concat(w.linie).filter(function (l, i, a) { return a.indexOf(l) === i; }).forEach(function (l) {
+    var b = document.createElement('button'); b.className = 'linia'; b.textContent = l;
+    b.onclick = function () { pole.value = l; window.scrollTo(0, 0); };
+    $('linie').appendChild(b);
+  });
+  ekran('dane');
+}
+
+function czytajNaklejke(img) {
+  var nr = ++odczyt;
+  $('migawka').disabled = true; $('obraz').pause();   // zamrożony obraz = zrobione zdjęcie
+  czytaj(img)
+    .then(function (t) { if (nr === odczyt) pokazDane(t); })
+    .catch(function (err) {
+      if (nr !== odczyt) return;
+      pokazDane('');
+      alert('Nie udało się odczytać naklejki, wpisz dane ręcznie.\n' + opisBledu(err));
+    });
+}
+
+// ---- Katalog i zdjęcia ----
+function pamietaj() {
+  try { localStorage.setItem('katalog', JSON.stringify(katalog)); } catch (e) {}
+}
+function otworz(k) {
+  katalog = k; pamietaj();
+  $('miniatury').innerHTML = '';
+  aparat();
+}
+
+function status() {
+  var el = $('status'), n = kolejka.length;
+  el.className = blad ? 'blad' : n ? 'czeka' : '';
+  el.textContent = blad ? 'Błąd wysyłania (' + n + ' zdj. czeka): ' + blad
+    : n ? 'Wysyłam… pozostało: ' + n + '. Nie zamykaj strony.' : 'Wszystko zapisane';
+  $('ponow').hidden = !blad;
+}
+
+function wysylaj(proba) {
+  if (wysyla || !kolejka.length) return status();
+  wysyla = true; blad = ''; status();
+  var z = kolejka[0];
+  serwer({ akcja: 'zdjecie', folder: z.folder, nazwa: z.nazwa, dane: z.dane }).then(function () {
+    kolejka.shift(); wysyla = false; wysylaj(0);
+  }).catch(function (err) {
+    wysyla = false;
+    if (!err.zleHaslo && (proba || 0) < 2) return setTimeout(function () { wysylaj((proba || 0) + 1); }, 3000);
+    blad = err.message; status();
+  });
+}
+
+function zrobZdjecie() {
+  var c = klatka(1600);
+  if (!c) return;
+  var dane = c.toDataURL('image/jpeg', 0.85);
+  var img = document.createElement('img'); img.src = dane;
+  $('miniatury').insertBefore(img, $('miniatury').firstChild);
+  $('obraz').classList.add('blysk');
+  setTimeout(function () { $('obraz').classList.remove('blysk'); }, 150);
+  kolejka.push({
+    folder: katalog.id,
+    nazwa: new Date().toISOString().replace(/[:.]/g, '-') + '_' + (++licznik) + '_' +
+           Math.random().toString(36).slice(2, 6) + '.jpg',
+    dane: dane.split(',')[1]
+  });
+  wysylaj(0);
+}
+
+function nowaWysylka() {
+  odczyt++; katalog = null; pamietaj(); raport = null;
+  aparat();
+  przygotujOCR().catch(function () {});
+}
+
+$('dodaj').onclick = nowaWysylka;
+$('nastepna').onclick = nowaWysylka;
+$('powtorz').onclick = nowaWysylka;
+$('wlacz').onclick = wlaczAparat;
+$('migawka').onclick = function () {
+  if (katalog) return zrobZdjecie();
+  var c = klatka();
+  if (c) czytajNaklejke(c);
+};
+$('koniec').onclick = function () { odczyt++; katalog = null; pamietaj(); ekran('start'); };
+$('anuluj').onclick = function () { ekran('start'); };
+$('recznie').onclick = function () { raport = null; pokazDane(''); };
+$('ponow').onclick = function () { blad = ''; wysylaj(0); };
+$('utworz').onclick = function () {
+  var nazwa = $('nazwa-katalogu').value.replace(/\s+/g, ' ').trim(), b = $('utworz');
+  if (!nazwa) return alert('Podaj nazwę katalogu');
+  b.disabled = true; b.textContent = 'Tworzę…';
+  serwer({ akcja: 'katalog', nazwa: nazwa }).then(function (k) {
+    otworz(k);
+    if (k.istnial) alert('Taki katalog już istnieje. Zdjęcia zostaną do niego dodane.');
+  }).catch(function (err) { alert('Błąd: ' + err.message); })
+    .finally(function () { b.disabled = false; b.textContent = 'Utwórz katalog'; });
+};
+
+function ustawienia() {
+  $('adres').value = ust.adres || ''; $('haslo').value = ust.haslo || '';
+  ekran('ustawienia');
+}
+$('zmien-ust').onclick = ustawienia;
+$('zapisz-ust').onclick = function () {
+  var u = { adres: $('adres').value.trim(), haslo: $('haslo').value }, b = $('zapisz-ust');
+  if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u.adres)) return alert('Adres powinien zaczynać się od https://script.google.com/ i kończyć na /exec');
+  b.disabled = true; b.textContent = 'Sprawdzam…';
+  serwer({ akcja: 'test' }, u).then(function () {
+    ust = u;
+    try { localStorage.setItem('ustawienia', JSON.stringify(u)); } catch (e) {}
+    ekran('start');
+    if (kolejka.length) { blad = ''; wysylaj(0); }
+  }).catch(function (err) { alert(err.message); })
+    .finally(function () { b.disabled = false; b.textContent = 'Sprawdź i zapisz'; });
+};
+
+// Po powrocie do strony telefon mógł wyłączyć aparat.
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden && !$('kamera').hidden) wlaczAparat();
+});
+window.addEventListener('beforeunload', function (e) {
+  if (kolejka.length) { e.preventDefault(); e.returnValue = ''; }
+});
+
+if (!ust.adres) ustawienia();
+else {
+  var zapamietany = null;
+  try { zapamietany = JSON.parse(localStorage.getItem('katalog')); } catch (e) {}
+  if (zapamietany) otworz(zapamietany); else ekran('start');
+}
+</script>
+</body>
+</html>
