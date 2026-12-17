@@ -89,13 +89,15 @@
 </section>
 
 <script>
-var WERSJA = 'strona 1.1 (17.12.2026)';   // zmieniaj przy każdej aktualizacji
+var WERSJA = 'strona 1.2 (17.12.2026)';   // zmieniaj przy każdej aktualizacji
 var $ = function (id) { return document.getElementById(id); };
 $('wersja').textContent = 'Wersja ' + WERSJA;
 var katalog = null, kolejka = [], wysyla = false, blad = '', licznik = 0;
 var strumien = null, odczyt = 0;   // numer bieżącego odczytu (Anuluj go unieważnia)
 var pionowa = false;               // ustawienie ramki na naklejkę
 try { pionowa = localStorage.getItem('pionowa') === '1'; } catch (e) {}
+var serwis = false;                // diagnostyka: 5 dotknięć numeru wersji włącza i wyłącza
+try { serwis = localStorage.getItem('serwis') === '1'; } catch (e) {}
 var ust = {};
 try { ust = JSON.parse(localStorage.getItem('ustawienia')) || {}; } catch (e) {}
 
@@ -308,7 +310,7 @@ function wytnij(img, p, kat) {
 // Próbuje kolejne naklejki i obroty, kończy na pierwszym trafieniu.
 function czytaj(img) {
   var start = Date.now(), nr = odczyt, r0 = raport = { proby: [], kroki: [] };
-  function krok(t) { r0.kroki.push(sek(start) + '  ' + t); if (nr === odczyt) $('info').textContent = t + '…'; }
+  function krok(t) { r0.kroki.push(sek(start) + '  ' + t); if (nr === odczyt) $('info').textContent = serwis ? t + '…' : 'Czytam naklejkę…'; }
   krok('Zdjęcie ' + img.width + ' x ' + img.height + '. Uruchamiam moduł odczytu');
   return zLimitem(przygotujOCR(), 45000, 'Moduł odczytu nie uruchomił się w 45 s').then(function (worker) {
     var proby = [], najlepszy = '', naklejki = znajdzNaklejki(img);
@@ -353,7 +355,7 @@ function miniatura(c) {
 
 function pokazRaport(otworzony) {
   var d = $('diag');
-  d.hidden = !raport; d.open = !!otworzony;
+  d.hidden = !serwis || !raport; d.open = !!otworzony;
   $('diag-proby').innerHTML = '';
   if (!raport) return;
   $('diag-opis').textContent = 'Wersja ' + WERSJA + '\n' + navigator.userAgent + '\n\n' + raport.kroki.join('\n');
@@ -484,6 +486,14 @@ function ustawienia() {
   ekran('ustawienia');
 }
 $('zmien-ust').onclick = ustawienia;
+var stukniecia = 0, ostatnie = 0;
+$('wersja').onclick = function () {
+  stukniecia = Date.now() - ostatnie < 1000 ? stukniecia + 1 : 1; ostatnie = Date.now();
+  if (stukniecia < 5) return;
+  stukniecia = 0; serwis = !serwis;
+  try { localStorage.setItem('serwis', serwis ? '1' : '0'); } catch (e) {}
+  alert(serwis ? 'Diagnostyka włączona' : 'Diagnostyka wyłączona');
+};
 $('zapisz-ust').onclick = function () {
   var u = { adres: $('adres').value.trim(), haslo: $('haslo').value }, b = $('zapisz-ust');
   if (!/^https:\/\/script\.google\.com\/.+\/exec$/.test(u.adres)) return alert('Adres powinien zaczynać się od https://script.google.com/ i kończyć na /exec');
